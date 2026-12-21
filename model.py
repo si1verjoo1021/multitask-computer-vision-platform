@@ -1,0 +1,57 @@
+"""One shared ResNet-50 with classification, detection and segmentation heads."""
+from __future__ import annotations
+
+import torch
+from torch import nn
+import torch.nn.functional as F
+from torchvision.models import ResNet50_Weights, resnet50
+
+
+class SharedResNetMultiTask(nn.Module):
+    def __init__(self, num_classes: int = 10, pretrained: bool = True):
+        super().__init__()
+        weights = ResNet50_Weights.DEFAULT if pretrained else None
+        net = resnet50(weights=weights)
+        self.stem = nn.Sequential(net.conv1, net.bn1, net.relu, net.maxpool)
+        self.layer1, self.layer2, self.layer3, self.layer4 = net.layer1, net.layer2, net.layer3, net.layer4
+        # FPN-like shared fusion at stride 4; all task heads consume this shared representation.
+        self.laterals = nn.ModuleList([nn.Conv2d(c, 128, 1) for c in (256, 512, 1024, 2048)])
+        self.fuse = nn.Sequential(nn.Conv2d(128, 128, 3, padding=1), nn.BatchNorm2d(128), nn.ReLU(inplace=True))
+        self.classifier = nn.Sequential(nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Linear(128, num_classes))
+        self.detector = nn.Sequential(nn.Conv2d(128, 128, 3, padding=1), nn.ReLU(inplace=True), nn.Conv2d(128, num_classes + 4, 1))
+        self.segmenter = nn.Sequential(nn.Conv2d(128, 128, 3, padding=1), nn.ReLU(inplace=True), nn.Conv2d(128, num_classes + 1, 1))
+        self.num_classes = num_classes
+
+    def forward(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
+        size = x.shape[-2:]
+        x = self.stem(x)
+        c2 = self.layer1(x)
+        c3 = self.layer2(c2)
+        c4 = self.layer3(c3)
+        c5 = self.layer4(c4)
+        feats = [c2, c3, c4, c5]
+        fused = self.laterals[0](feats[0])
+        for feat, lateral in zip(feats[1:], self.laterals[1:]):
+            fused = fused + F.interpolate(lateral(feat), size=c2.shape[-2:], mode="bilinear", align_corners=False)
+        shared = self.fuse(fused)
+        det = self.detector(shared)
+        # Box channels are sigmoid-normalized center-x, center-y, width, height within each grid cell/image.
+        det_cls, det_box = det[:, :self.num_classes], torch.sigmoid(det[:, self.num_classes:])
+        seg = F.interpolate(self.segmenter(shared), size=size, mode="bilinear", align_corners=False)
+        return {"classification": self.classifier(shared), "det_logits": det_cls, "det_boxes": det_box,
+                "segmentation": seg}
+
+
+def multitask_loss(outputs, class_targets, det_targets, seg_targets,
+                   alpha: float = 1.0, beta: float = 1.0, gamma: float = 1.0):
+    cls_loss = F.binary_cross_entropy_with_logits(outputs["classification"], class_targets)
+    # Dense grid classification: every grid cell has a multi-label target; box regression is applied only
+    # at cells containing an assigned object center.
+    det_loss = F.binary_cross_entropy_with_logits(outputs["det_logits"], det_targets["classes"])
+    positive = det_targets["positive"]
+    if positive.any():
+        box_loss = F.smooth_l1_loss(outputs["det_boxes"].permute(0, 2, 3, 1)[positive], det_targets["boxes"][positive])
+        det_loss = det_loss + box_loss
+    seg_loss = F.cross_entropy(outputs["segmentation"], seg_targets.long())
+    total = alpha * cls_loss + beta * det_loss + gamma * seg_loss
+    return total, {"classification": cls_loss.detach(), "detection": det_loss.detach(), "segmentation": seg_loss.detach()}

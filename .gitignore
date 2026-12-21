@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+data/
+computer_vision_dataset/
+*.zip
+checkpoints/
+*.pt
+*.pth
+outputs/
+.idea/
+.vscode/
