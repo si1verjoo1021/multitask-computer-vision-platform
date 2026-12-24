@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import argparse, json, random
+from collections import Counter
 from pathlib import Path
 import numpy as np
 import torch
-from torch.utils.data import DataLoader, Subset
+from torch.utils.data import DataLoader
 import matplotlib.pyplot as plt
 
 from dataset import CourseDataset, collate_fn
@@ -20,13 +21,14 @@ def make_dense_targets(det, batch_size, classes, side, image_size, device):
         for box, category in zip(target["boxes"], target["labels"]):
             x, y, w, h = box.tolist()
             gx, gy = min(side - 1, max(0, int((x + w / 2) / image_size * side))), min(side - 1, max(0, int((y + h / 2) / image_size * side)))
-            # Target box parameterization: normalized image center and dimensions.
-            candidate = torch.tensor([(x + w / 2) / image_size, (y + h / 2) / image_size, w / image_size, h / image_size], device=device)
+            cx, cy = (x + w / 2) / image_size * side, (y + h / 2) / image_size * side
+            candidate = torch.tensor([min(1., max(0., cx - gx)), min(1., max(0., cy - gy)), w / image_size, h / image_size], device=device)
             if positive[bi, gy, gx]:
                 old_area = boxes[bi, gy, gx, 2] * boxes[bi, gy, gx, 3]
                 if candidate[2] * candidate[3] >= old_area: continue
             positive[bi, gy, gx] = True
             boxes[bi, gy, gx] = candidate
+            cls[bi, :, gy, gx] = 0
             cls[bi, int(category), gy, gx] = 1
     return {"classes": cls, "boxes": boxes, "positive": positive}
 
@@ -73,7 +75,13 @@ def main():
     weights = (args.alpha, args.beta, args.gamma)
     ckpt = Path("checkpoints"); outdir = Path("outputs"); ckpt.mkdir(exist_ok=True); outdir.mkdir(exist_ok=True)
     history, best = {"train": [], "val": []}, float("inf")
-    (outdir / "split.json").write_text(json.dumps({"seed": args.seed, "train_ids": train_ids, "val_ids": val_ids}, indent=2), encoding="utf-8")
+    def class_counts(subset_ids):
+        counts = Counter(c for image_id in subset_ids for c in all_data.labels.get(image_id, []))
+        return {str(c): counts[c] for c in range(1, all_data.num_classes + 1)}
+    split = {"seed": args.seed, "train_ids": train_ids, "val_ids": val_ids,
+             "train_count": len(train_ids), "val_count": len(val_ids),
+             "train_class_counts": class_counts(train_ids), "val_class_counts": class_counts(val_ids)}
+    (outdir / "split.json").write_text(json.dumps(split, indent=2), encoding="utf-8")
     for epoch in range(1, args.epochs + 1):
         tr = run_epoch(model, train_loader, optimizer, device, weights)
         va = run_epoch(model, val_loader, None, device, weights)

@@ -19,6 +19,8 @@ class SharedResNetMultiTask(nn.Module):
         self.fuse = nn.Sequential(nn.Conv2d(128, 128, 3, padding=1), nn.BatchNorm2d(128), nn.ReLU(inplace=True))
         self.classifier = nn.Sequential(nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Linear(128, num_classes))
         self.detector = nn.Sequential(nn.Conv2d(128, 128, 3, padding=1), nn.ReLU(inplace=True), nn.Conv2d(128, num_classes + 4, 1))
+        # Start dense detection scores low because most grid cells are background.
+        nn.init.constant_(self.detector[-1].bias[:num_classes], -4.595)
         self.segmenter = nn.Sequential(nn.Conv2d(128, 128, 3, padding=1), nn.ReLU(inplace=True), nn.Conv2d(128, num_classes + 1, 1))
         self.num_classes = num_classes
 
@@ -35,7 +37,7 @@ class SharedResNetMultiTask(nn.Module):
             fused = fused + F.interpolate(lateral(feat), size=c2.shape[-2:], mode="bilinear", align_corners=False)
         shared = self.fuse(fused)
         det = self.detector(shared)
-        # Box channels are sigmoid-normalized center-x, center-y, width, height within each grid cell/image.
+        # Boxes encode cell-relative center offsets and image-relative width and height.
         det_cls, det_box = det[:, :self.num_classes], torch.sigmoid(det[:, self.num_classes:])
         seg = F.interpolate(self.segmenter(shared), size=size, mode="bilinear", align_corners=False)
         return {"classification": self.classifier(shared), "det_logits": det_cls, "det_boxes": det_box,
@@ -47,10 +49,15 @@ def multitask_loss(outputs, class_targets, det_targets, seg_targets,
     cls_loss = F.binary_cross_entropy_with_logits(outputs["classification"], class_targets)
     # Dense grid classification: every grid cell has a multi-label target; box regression is applied only
     # at cells containing an assigned object center.
-    det_loss = F.binary_cross_entropy_with_logits(outputs["det_logits"], det_targets["classes"])
+    logits, target = outputs["det_logits"], det_targets["classes"]
+    probability = logits.sigmoid()
+    ce = F.binary_cross_entropy_with_logits(logits, target, reduction="none")
+    pt = probability * target + (1 - probability) * (1 - target)
+    balance = 0.25 * target + 0.75 * (1 - target)
+    det_loss = (balance * (1 - pt).square() * ce).sum() / target.sum().clamp_min(1)
     positive = det_targets["positive"]
     if positive.any():
-        box_loss = F.smooth_l1_loss(outputs["det_boxes"].permute(0, 2, 3, 1)[positive], det_targets["boxes"][positive])
+        box_loss = F.smooth_l1_loss(outputs["det_boxes"].permute(0, 2, 3, 1)[positive], det_targets["boxes"][positive], beta=1 / 9)
         det_loss = det_loss + box_loss
     seg_loss = F.cross_entropy(outputs["segmentation"], seg_targets.long())
     total = alpha * cls_loss + beta * det_loss + gamma * seg_loss
