@@ -29,7 +29,8 @@ class CourseDataset(Dataset):
             self.polygons.setdefault(ann["image_id"], []).append((ann["category_id"], ann["segmentation"]))
         self.num_classes = len(cls["categories"])
 
-    def __len__(self): return len(self.ids)
+    def __len__(self):
+        return len(self.ids)
 
     def __getitem__(self, index):
         image_id = self.ids[index]
@@ -45,19 +46,23 @@ class CourseDataset(Dataset):
         for category, polygons in self.polygons.get(image_id, []):
             for poly in polygons:
                 pts = [(float(poly[i]) * sx, float(poly[i + 1]) * sy) for i in range(0, len(poly) - 1, 2)]
-                if len(pts) >= 3: draw.polygon(pts, fill=int(category))
+                if len(pts) >= 3:
+                    draw.polygon(pts, fill=int(category))
         boxes = torch.tensor([[float(b[0]) * sx, float(b[1]) * sy, float(b[2]) * sx, float(b[3]) * sy]
                               for _, b in self.boxes.get(image_id, [])], dtype=torch.float32).reshape(-1, 4)
         box_labels = torch.tensor([int(c) - 1 for c, _ in self.boxes.get(image_id, [])], dtype=torch.long)
         mask_t = torch.from_numpy(np.asarray(mask, dtype=np.uint8).copy()).long()
         labels = torch.zeros(self.num_classes, dtype=torch.float32)
-        for c in self.labels.get(image_id, []): labels[int(c) - 1] = 1
+        for category in self.labels.get(image_id, []):
+            labels[int(category) - 1] = 1
         if self.augment and random.random() < 0.5:
             image, mask_t = TF.hflip(image), mask_t.flip(-1)
-            if boxes.numel(): boxes[:, 0] = S - boxes[:, 0] - boxes[:, 2]
+            if boxes.numel():
+                boxes[:, 0] = S - boxes[:, 0] - boxes[:, 2]
         if self.augment and random.random() < 0.5:
             image, mask_t = TF.vflip(image), mask_t.flip(-2)
-            if boxes.numel(): boxes[:, 1] = S - boxes[:, 1] - boxes[:, 3]
+            if boxes.numel():
+                boxes[:, 1] = S - boxes[:, 1] - boxes[:, 3]
         x = TF.to_tensor(image)
         x = TF.normalize(x, [0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
         return x, labels, {"boxes": boxes, "labels": box_labels}, mask_t, image_id

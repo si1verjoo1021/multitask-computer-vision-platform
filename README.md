@@ -1,6 +1,19 @@
 # 多任务计算机视觉智能分析平台
 
-本项目使用共享 ResNet-50 骨干网络，对课程航拍图像同时进行多标签分类、目标检测和语义分割。当前代码实现数据加载、联合训练、验证损失记录、权重保存和推理结果后处理。
+本项目使用共享 ResNet-50 骨干网络，对课程航拍图像同时进行多标签分类、目标检测和语义分割。
+
+## 模型结构
+
+使用 torchvision 的 ResNet-50，加载 ImageNet-1K V2 预训练权重。网络提取四个阶段的特征，将通道数统一为 128 后调整尺寸并相加。三个任务共用融合后的特征。
+
+```text
+输入图像 -> ResNet-50 -> 共享特征
+                          |-- 分类头：10 个类别分数
+                          |-- 检测头：类别、中心偏移、宽高
+                          |-- 分割头：11 个像素类别（含背景）
+```
+
+分类头使用全局平均池化。检测头将图像分为网格并预测目标中心和大小。分割头将像素分数上采样到输入尺寸。三个损失按 `alpha * L_cls + beta * L_det + gamma * L_seg` 相加并共同更新网络。
 
 ## 环境准备
 
@@ -20,7 +33,7 @@ pip install -r requirements.txt
 python train.py --data-root "D:/datasets/computer_vision_dataset" --epochs 30 --batch-size 4
 ```
 
-首次运行时，torchvision 可能下载在 ImageNet 上预训练的 ResNet-50 权重。离线运行可使用 `--pretrained false` 从随机权重开始训练。
+首次运行时，torchvision 可能下载 ImageNet 预训练权重。离线运行可使用 `--pretrained false` 从随机权重开始训练。使用 `--resume checkpoints/last.pt` 可从已有训练状态继续训练。
 
 可通过 `--lr`、`--image-size`、`--val-ratio`、`--seed` 和 `--alpha`、`--beta`、`--gamma` 调整学习率、图像尺寸、验证比例、随机种子和任务损失权重。例如
 
@@ -44,4 +57,30 @@ python train.py --data-root "D:/datasets/computer_vision_dataset" --epochs 1 --b
 - `outputs/loss_history.json` 保存逐轮损失。
 - `outputs/loss_curves.png` 保存总损失及三个任务的损失曲线。
 
-模型权重来源为 torchvision 的 ResNet-50 默认 ImageNet 预训练权重。报告中请记录实际使用的权重、运行环境、划分种子和超参数。模型性能需在验证集上评估后再确定。
+## 验证集评估
+
+训练结束后运行以下命令。程序读取训练时保存的验证图像 ID，并加载最佳权重。
+
+```bash
+python evaluate.py --data-root "D:/datasets/computer_vision_dataset"
+```
+
+结果保存在 `outputs/validation_metrics.json`。分类报告 mAP、逐标签准确率和宏平均 F1，检测报告 IoU 0.5 下的 mAP，分割报告前景 mIoU 和 Dice。评估采用本项目的排序 AP 实现，课程最终评分以课程提供的评测程序为准。
+
+预训练权重来自 torchvision。报告中请记录实际使用的权重、运行环境、划分种子和超参数。模型性能需在验证集上评估后再确定。
+
+## 本次实验记录
+
+使用 ResNet-50 ImageNet-1K V2 权重，CPU 训练 3 轮。图像缩放为 256×256，批大小为 4，学习率为 0.0001，AdamW 优化器，三个任务损失权重均为 1。随机种子为 42，468 张用于训练，117 张用于验证。选择第 3 轮的最佳权重。
+
+验证集结果如下，分割按原图尺寸统计。
+
+| 指标 | 结果 |
+| --- | ---: |
+| 分类 mAP | 0.620 |
+| 分类宏平均 F1 | 0.246 |
+| 检测 mAP@0.5 | 0.272 |
+| 分割前景 mIoU | 0.219 |
+| 分割前景 Dice | 0.274 |
+
+以上为本项目在验证集上的初步结果。分类阈值为 0.5，检测分数阈值为 0.05，NMS 阈值为 0.5。AP 使用项目内的排序计算方法，最终成绩以课程评测程序为准。小目标和分割边界仍需改进。

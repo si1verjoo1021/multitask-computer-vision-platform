@@ -10,12 +10,14 @@ from torchvision.models import ResNet50_Weights, resnet50
 class SharedResNetMultiTask(nn.Module):
     def __init__(self, num_classes: int = 10, pretrained: bool = True):
         super().__init__()
-        weights = ResNet50_Weights.DEFAULT if pretrained else None
+        weights = ResNet50_Weights.IMAGENET1K_V2 if pretrained else None
         net = resnet50(weights=weights)
         self.stem = nn.Sequential(net.conv1, net.bn1, net.relu, net.maxpool)
-        self.layer1, self.layer2, self.layer3, self.layer4 = net.layer1, net.layer2, net.layer3, net.layer4
-        # FPN-like shared fusion at stride 4; all task heads consume this shared representation.
-        self.laterals = nn.ModuleList([nn.Conv2d(c, 128, 1) for c in (256, 512, 1024, 2048)])
+        self.layer1, self.layer2 = net.layer1, net.layer2
+        self.layer3, self.layer4 = net.layer3, net.layer4
+        channels = (256, 512, 1024, 2048)
+        # Convert the four stages to 128 channels, then resize and add them.
+        self.laterals = nn.ModuleList([nn.Conv2d(c, 128, 1) for c in channels])
         self.fuse = nn.Sequential(nn.Conv2d(128, 128, 3, padding=1), nn.BatchNorm2d(128), nn.ReLU(inplace=True))
         self.classifier = nn.Sequential(nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Linear(128, num_classes))
         self.detector = nn.Sequential(nn.Conv2d(128, 128, 3, padding=1), nn.ReLU(inplace=True), nn.Conv2d(128, num_classes + 4, 1))
@@ -31,9 +33,9 @@ class SharedResNetMultiTask(nn.Module):
         c3 = self.layer2(c2)
         c4 = self.layer3(c3)
         c5 = self.layer4(c4)
-        feats = [c2, c3, c4, c5]
-        fused = self.laterals[0](feats[0])
-        for feat, lateral in zip(feats[1:], self.laterals[1:]):
+        features = [c2, c3, c4, c5]
+        fused = self.laterals[0](features[0])
+        for feat, lateral in zip(features[1:], self.laterals[1:]):
             fused = fused + F.interpolate(lateral(feat), size=c2.shape[-2:], mode="bilinear", align_corners=False)
         shared = self.fuse(fused)
         det = self.detector(shared)

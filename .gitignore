@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 .venv/
+.cache/
 venv/
 data/
 computer_vision_dataset/
@@ -9,5 +10,6 @@ checkpoints/
 *.pt
 *.pth
 outputs/
+runs/
 .idea/
 .vscode/
