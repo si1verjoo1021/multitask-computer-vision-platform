@@ -2,6 +2,14 @@
 
 本项目使用共享 ResNet-50 骨干网络，对课程航拍图像同时进行多标签分类、目标检测和语义分割。
 
+**组内评测与平台接入**：[给 C 的模型、权重与训练说明](results/resnet50/README.md) · [下载 best.pt](https://github.com/si1verjoo1021/multitask-computer-vision-platform/raw/ec8ac935d1d028e67abeaffe64072ef156319092/best.pt) · [逐轮验证指标](results/resnet50/metrics_curves.png) · [损失曲线](results/resnet50/loss_curves.png)
+
+使用仓库根目录的代码，将下载的权重保存到 `weights/best.pt`。使用 `results/resnet50/split.json` 复现验证集划分。
+
+```bash
+python evaluate.py --data-root "D:/datasets/computer_vision_dataset" --checkpoint weights/best.pt --split results/resnet50/split.json --output outputs/recheck.json --batch-size 4
+```
+
 ## 模型结构
 
 使用 torchvision 的 ResNet-50，加载 ImageNet-1K V2 预训练权重。网络提取四个阶段的特征，将通道数统一为 128 后调整尺寸并相加。三个任务共用融合后的特征。
@@ -27,17 +35,19 @@
 pip install -r requirements.txt
 ```
 
-将课程提供的 `computer_vision_dataset.zip` 解压。运行时传入包含 `train/` 和 `test/` 的 `computer_vision_dataset` 目录。原始数据、模型权重和虚拟环境不提交到 Git。
+将课程提供的 `computer_vision_dataset.zip` 解压。运行时传入包含 `train/` 和 `test/` 的 `computer_vision_dataset` 目录。权重单独存放在 `weights/resnet50-v1` 分支。课程提交的源码包中请排除权重、原始数据、虚拟环境和缓存。
 
 ## 训练
 
 在项目目录中执行以下命令，将路径替换为实际解压目录。
 
 ```bash
-python train.py --data-root "D:/datasets/computer_vision_dataset" --epochs 30 --batch-size 4
+python train.py --data-root "D:/datasets/computer_vision_dataset" --epochs 8 --batch-size 4 --image-size 256 --lr 0.0001 --head-lr 0.001 --seed 42 --run-dir runs/final_resnet50
 ```
 
-首次运行时，torchvision 可能下载 ImageNet 预训练权重。离线运行可使用 `--pretrained false` 从随机权重开始训练。检测头和分割头的结构已更新，请为当前版本重新训练。使用 `--resume checkpoints/last.pt` 可继续同一版本的训练，损失的移动平均值会从恢复后的首批数据重新初始化。
+首次运行时，torchvision 可能下载 ImageNet 预训练权重。离线运行可使用 `--pretrained false` 从随机权重开始训练。恢复训练时使用相同的参数，添加 `--resume runs/final_resnet50/checkpoints/last.pt` 并将 `--epochs` 设为目标总轮数。新版检查点同时保存损失的移动平均值和历史指标。
+
+此配置使用 AdamW，权重衰减为 0.0001。共享网络学习率为 0.0001，三个任务头学习率为 0.001，均保持恒定。省略 `--head-lr` 时共用同一学习率。检测头将宽高的初始偏置设为 −2.44，经过 sigmoid 后约为 0.08。依据是训练子集 2,857 个标注框的相对宽度和高度中位数约为 0.061 和 0.093。
 
 可通过 `--lr`、`--image-size`、`--val-ratio`、`--seed` 和 `--alpha`、`--beta`、`--gamma` 调整学习率、图像尺寸、验证比例、随机种子和任务损失权重。例如
 
@@ -56,22 +66,43 @@ python train.py --data-root "D:/datasets/computer_vision_dataset" --epochs 1 --b
 
 ## 输出文件
 
-- `checkpoints/best.pt` 保存验证总损失最低的权重及训练状态。
+以下路径相对于 `--run-dir` 指定的目录（示例为 `runs/final_resnet50`，默认是当前目录）。
+
+- `checkpoints/best.pt` 保存验证集上分类 mAP、检测 mAP@0.5、前景 mIoU 三者算术平均值最高的模型及训练状态。该平均值仅用于组内选模。由于损失使用动态归一化，不同轮次的总损失尺度会变化。
 - `checkpoints/last.pt` 保存最近一轮的训练状态。
 - `outputs/loss_history.json` 保存逐轮损失。
 - `outputs/loss_curves.png` 保存总损失及三个任务的损失曲线。
+- `outputs/metrics_history.json` 和 `outputs/metrics_curves.png` 记录各轮的三项验证指标及变化曲线，横轴从第 1 轮开始。
+- `outputs/hyperparameters.json`、`outputs/split.json` 和 `outputs/validation_metrics.json` 分别记录训练设置、数据划分及最佳模型的逐类验证结果。
 
 ## 验证集评估
 
 训练结束后运行以下命令。程序读取训练时保存的验证图像 ID，并加载最佳权重。
 
 ```bash
-python evaluate.py --data-root "D:/datasets/computer_vision_dataset"
+python evaluate.py --data-root "D:/datasets/computer_vision_dataset" --checkpoint runs/final_resnet50/checkpoints/best.pt --split runs/final_resnet50/outputs/split.json --output runs/final_resnet50/outputs/validation_metrics.json
 ```
 
-结果保存在 `outputs/validation_metrics.json`。分类报告 mAP、逐标签准确率和宏平均 F1，检测报告 IoU 0.5 下的 mAP，分割报告前景 mIoU 和 Dice。评估采用本项目的排序 AP 实现，课程最终评分以课程提供的评测程序为准。
+分类报告 mAP、逐标签准确率和宏平均 F1，检测报告 IoU 0.5 下的 mAP，分割报告前景 mIoU 和 Dice。评估采用本项目的排序 AP 实现，课程最终评分以课程提供的评测程序为准。
 
 预训练权重来自 torchvision。报告中请记录实际使用的权重、运行环境、划分种子和超参数。模型性能需在验证集上评估后再确定。
+
+## 联合训练结果（验证集 117 张）
+
+本次训练在第 6 轮保存状态后续训至第 8 轮，沿用相同的图像 ID、优化器状态、学习率和 EMA。上面的训练命令给出完整 8 轮的配置。下表为项目内的验证结果。
+
+| 轮次 | 分类 mAP | 检测 mAP@0.5 | 前景 mIoU |
+| ---: | ---: | ---: | ---: |
+| 1 | 0.4364 | 0.2647 | 0.1714 |
+| 2 | 0.6147 | 0.3251 | 0.2859 |
+| 3 | 0.6332 | 0.4083 | 0.4988 |
+| 4 | 0.6453 | 0.4893 | 0.5790 |
+| 5 | 0.6917 | 0.5309 | 0.6124 |
+| 6 | 0.8359 | 0.5558 | 0.5389 |
+| 7 | 0.8170 | 0.6045 | 0.6214 |
+| 8 | 0.8609 | 0.6302 | 0.6372 |
+
+第 8 轮三项指标均为本次训练最高值，选作统一模型。前景 mIoU 在第 6 轮下降，第 7、8 轮恢复。第 8 轮前景 Dice 为 0.7701，分类宏平均 F1 为 0.6646。分类阈值为 0.5 时，储罐和港口的 F1 均为 0，两个类别的验证图像各有 4 张。与初始版本相比，模型结构和训练设置同时发生变化，各项改动的独立影响尚未测量。
 
 ## 初始模型的验证结果（版本 b4f2f85，三步改进前）
 

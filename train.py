@@ -2,6 +2,7 @@
 import argparse
 import json
 import random
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -11,7 +12,8 @@ import torch
 from torch.utils.data import DataLoader
 
 from dataset import CourseDataset, collate_fn
-from model import SharedResNetMultiTask, multitask_loss
+from evaluate import evaluate
+from model import SharedResNetMultiTask, balancer, multitask_loss, reset_balancer
 
 
 def make_dense_targets(targets, classes, grid_size, image_size, device):
@@ -46,33 +48,37 @@ def make_dense_targets(targets, classes, grid_size, image_size, device):
     return {"classes": class_targets, "boxes": box_targets, "positive": positive}
 
 
-def run_epoch(model, loader, device, weights, optimizer=None):
+def run_epoch(model, loader, device, weights, optimizer=None, metrics=None):
     training = optimizer is not None
     model.train(training)
     totals = {name: 0.0 for name in ("total", "classification", "detection", "segmentation")}
     image_count = 0
 
-    for images, labels, boxes, masks, _ in loader:
-        images = images.to(device)
-        labels = labels.to(device)
-        masks = masks.to(device)
-        if training:
-            optimizer.zero_grad()
-
-        with torch.set_grad_enabled(training):
-            outputs = model(images)
-            grid_size = outputs["det_logits"].shape[-1]
-            targets = make_dense_targets(boxes, model.num_classes, grid_size, images.shape[-1], device)
-            loss, parts = multitask_loss(outputs, labels, targets, masks, *weights)
-            if training:
-                loss.backward()
-                optimizer.step()
-
-        count = len(images)
+    def record_loss(outputs, labels, boxes, masks):
+        nonlocal image_count
+        grid_size = outputs["det_logits"].shape[-1]
+        targets = make_dense_targets(boxes, model.num_classes, grid_size, masks.shape[-1], device)
+        loss, parts = multitask_loss(outputs, labels, targets, masks, *weights)
+        count = len(labels)
         image_count += count
         totals["total"] += loss.item() * count
         for name, value in parts.items():
             totals[name] += value.item() * count
+        return loss
+
+    if training:
+        for step, (images, labels, boxes, masks, _) in enumerate(loader, 1):
+            optimizer.zero_grad()
+            outputs = model(images.to(device))
+            loss = record_loss(outputs, labels.to(device), boxes, masks.to(device))
+            loss.backward()
+            optimizer.step()
+            if step % 30 == 0 or step == len(loader):
+                print(f"  batch {step}/{len(loader)} loss={totals['total']/image_count:.4f}", flush=True)
+    else:
+        result = evaluate(model, loader, device, model.num_classes, loader.dataset.image_size, record_loss)
+        if metrics is not None:
+            metrics.update(result)
 
     return {name: value / image_count for name, value in totals.items()}
 
@@ -81,13 +87,27 @@ def save_curves(history, output_path):
     figure, axes = plt.subplots(1, 4, figsize=(16, 4))
     for axis, name in zip(axes, ("total", "classification", "detection", "segmentation")):
         for split in ("train", "val"):
-            axis.plot([epoch[name] for epoch in history[split]], label=split)
+            axis.plot(range(1, len(history[split]) + 1), [epoch[name] for epoch in history[split]],
+                      marker="o", label=split)
         axis.set_title(name)
         axis.set_xlabel("Epoch")
         axis.grid(alpha=0.2)
     axes[0].legend()
     figure.tight_layout()
     figure.savefig(output_path, dpi=160)
+    plt.close(figure)
+
+
+def save_metric_curves(rows, output_path):
+    figure, axes = plt.subplots(1, 3, figsize=(13, 4))
+    names = ("classification_mAP", "detection_mAP50", "foreground_mIoU")
+    for axis, name, color in zip(axes, names, ("#2463a2", "#ba501c", "#00796b")):
+        epochs = [row["epoch"] for row in rows]
+        axis.plot(epochs, [row[name] for row in rows], marker="o", color=color)
+        axis.set(title=name.replace("_", " "), xlabel="Epoch", xticks=epochs, ylim=(0, 1))
+        axis.grid(alpha=0.2)
+    figure.tight_layout()
+    figure.savefig(output_path, dpi=180)
     plt.close(figure)
 
 
@@ -98,6 +118,8 @@ def main():
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--image-size", type=int, default=512)
     parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--head-lr", type=float, help="Learning rate for the three prediction heads")
+    parser.add_argument("--run-dir", type=Path, default=Path("."))
     parser.add_argument("--val-ratio", type=float, default=0.2)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--pretrained", choices=("true", "false"), default="true")
@@ -130,11 +152,21 @@ def main():
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print("Device:", device, flush=True)
-    model = SharedResNetMultiTask(all_data.num_classes, args.pretrained == "true").to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
+    reset_balancer()
+    model = SharedResNetMultiTask(all_data.num_classes, args.pretrained == "true" and not args.resume).to(device)
+    if device.type == "cpu":
+        model.to(memory_format=torch.channels_last)
+    if args.head_lr is None:
+        params = model.parameters()
+    else:
+        heads = list(model.classifier.parameters()) + list(model.detector.parameters()) + list(model.segmenter.parameters())
+        head_ids = {id(p) for p in heads}
+        shared = [p for p in model.parameters() if id(p) not in head_ids]
+        params = [{"params": shared}, {"params": heads, "lr": args.head_lr}]
+    optimizer = torch.optim.AdamW(params, lr=args.lr, weight_decay=1e-4)
     weights = (args.alpha, args.beta, args.gamma)
-    checkpoint_dir = Path("checkpoints")
-    output_dir = Path("outputs")
+    checkpoint_dir = args.run_dir / "checkpoints"
+    output_dir = args.run_dir / "outputs"
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -145,38 +177,65 @@ def main():
     split = {"seed": args.seed, "train_ids": train_ids, "val_ids": val_ids,
              "train_count": len(train_ids), "val_count": len(val_ids),
              "train_class_counts": class_counts(train_ids), "val_class_counts": class_counts(val_ids)}
-    (output_dir / "split.json").write_text(json.dumps(split, indent=2), encoding="utf-8")
-
     history = {"train": [], "val": []}
-    best_loss = float("inf")
+    rows = []
+    best_score = -1.0
     start_epoch = 1
     if args.resume:
         checkpoint = torch.load(args.resume, map_location=device, weights_only=False)
-        for setting in ("image_size", "seed", "val_ratio"):
+        for setting in ("image_size", "seed", "val_ratio", "head_lr", "lr", "alpha", "beta", "gamma"):
             if checkpoint["args"].get(setting) != getattr(args, setting):
                 raise ValueError(f"Resume setting differs: {setting}")
         model.load_state_dict(checkpoint["model"])
         optimizer.load_state_dict(checkpoint["optimizer"])
         history = checkpoint["history"]
         start_epoch = checkpoint["epoch"] + 1
-        best_loss = min(item["total"] for item in history["val"])
+        rows = checkpoint.get("metrics_history", [])
+        best_score = max((row["score"] for row in rows), default=-1.0)
+        balancer.update(checkpoint.get("balancer", {}))
+        if "torch_rng" in checkpoint:
+            torch.set_rng_state(checkpoint["torch_rng"].cpu())
+            random.setstate(checkpoint["python_rng"])
+        del checkpoint
+
+    (output_dir / "split.json").write_text(json.dumps(split, indent=2), encoding="utf-8")
+    settings = {**vars(args), "run_dir": str(args.run_dir)}
+    settings.update(optimizer="AdamW", weight_decay=1e-4, device=str(device), torch=str(torch.__version__),
+                    ema_momentum=balancer["momentum"], scheduler="constant", dice_weight=0.5)
+    (output_dir / "hyperparameters.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
 
     for epoch in range(start_epoch, args.epochs + 1):
+        start = time.monotonic()
+        print(f"Epoch {epoch}/{args.epochs}", flush=True)
         train_losses = run_epoch(model, train_loader, device, weights, optimizer)
-        val_losses = run_epoch(model, val_loader, device, weights)
+        metrics = {}
+        val_losses = run_epoch(model, val_loader, device, weights, metrics=metrics)
         history["train"].append(train_losses)
         history["val"].append(val_losses)
-        print(f"Epoch {epoch}/{args.epochs} train={train_losses['total']:.4f} "
-              f"val={val_losses['total']:.4f}", flush=True)
+        values = {"classification_mAP": metrics["classification"]["mAP"],
+                  "detection_mAP50": metrics["detection"]["mAP_50"],
+                  "foreground_mIoU": metrics["segmentation"]["foreground_mIoU"]}
+        if any(value is None or not np.isfinite(value) for value in values.values()):
+            raise ValueError("Validation needs a finite metric for all three tasks.")
+        score = sum(values.values()) / 3
+        rows.append({"epoch": epoch, **values, "score": score})
+        metrics.update(checkpoint_epoch=epoch, validation_images=len(val_data))
+        print(f"Epoch {epoch} ({time.monotonic()-start:.1f}s) {rows[-1]}", flush=True)
 
         state = {"epoch": epoch, "model": model.state_dict(), "optimizer": optimizer.state_dict(),
-                 "args": vars(args), "history": history}
-        torch.save(state, checkpoint_dir / "last.pt")
-        if val_losses["total"] < best_loss:
-            best_loss = val_losses["total"]
-            torch.save(state, checkpoint_dir / "best.pt")
+                 "args": settings, "history": history, "metrics_history": rows, "balancer": balancer,
+                 "torch_rng": torch.get_rng_state(), "python_rng": random.getstate()}
+        if score > best_score:
+            best_score = score
+            torch.save(state, checkpoint_dir / "best.tmp")
+            (checkpoint_dir / "best.tmp").replace(checkpoint_dir / "best.pt")
+            (output_dir / "validation_metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+        torch.save(state, checkpoint_dir / "last.tmp")
+        (checkpoint_dir / "last.tmp").replace(checkpoint_dir / "last.pt")
+        (output_dir / "metrics_history.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
         (output_dir / "loss_history.json").write_text(json.dumps(history, indent=2), encoding="utf-8")
         save_curves(history, output_dir / "loss_curves.png")
+        save_metric_curves(rows, output_dir / "metrics_curves.png")
 
 
 if __name__ == "__main__":

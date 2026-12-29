@@ -1,0 +1,58 @@
+[
+  {
+    "epoch": 1,
+    "classification_mAP": 0.4364304489081191,
+    "detection_mAP50": 0.264671427785202,
+    "foreground_mIoU": 0.17136932432381063,
+    "score": 0.2908237336723772
+  },
+  {
+    "epoch": 2,
+    "classification_mAP": 0.6146583352550141,
+    "detection_mAP50": 0.3250516762556949,
+    "foreground_mIoU": 0.2859259638550272,
+    "score": 0.40854532512191205
+  },
+  {
+    "epoch": 3,
+    "classification_mAP": 0.6332439228418855,
+    "detection_mAP50": 0.40830174314275397,
+    "foreground_mIoU": 0.498823791132099,
+    "score": 0.5134564857055794
+  },
+  {
+    "epoch": 4,
+    "classification_mAP": 0.6452777169353268,
+    "detection_mAP50": 0.4892718439869349,
+    "foreground_mIoU": 0.5790056461412579,
+    "score": 0.5711850690211732
+  },
+  {
+    "epoch": 5,
+    "classification_mAP": 0.6917453342710204,
+    "detection_mAP50": 0.5308937942559613,
+    "foreground_mIoU": 0.6123738745858177,
+    "score": 0.6116710010375997
+  },
+  {
+    "epoch": 6,
+    "classification_mAP": 0.8358885109391387,
+    "detection_mAP50": 0.555776818901563,
+    "foreground_mIoU": 0.5389489158711215,
+    "score": 0.643538081903941
+  },
+  {
+    "epoch": 7,
+    "classification_mAP": 0.8169589760244911,
+    "detection_mAP50": 0.6045458342773076,
+    "foreground_mIoU": 0.6213770479720541,
+    "score": 0.6809606194246176
+  },
+  {
+    "epoch": 8,
+    "classification_mAP": 0.8609369992161934,
+    "detection_mAP50": 0.6301965349596922,
+    "foreground_mIoU": 0.6371990764789051,
+    "score": 0.7094442035515969
+  }
+]

@@ -73,15 +73,17 @@ def original_mask(dataset, image_id, width, height):
 
 
 @torch.no_grad()
-def evaluate(model, loader, device, num_classes, image_size):
+def evaluate(model, loader, device, num_classes, image_size, record_loss=None):
     model.eval()
     labels_all, scores_all = [], []
     gt_boxes = [dict() for _ in range(num_classes)]
     pred_boxes = [[] for _ in range(num_classes)]
     confusion = torch.zeros(num_classes + 1, num_classes + 1, dtype=torch.int64)
     dataset = loader.dataset
-    for images, labels, targets, _, ids in loader:
+    for images, labels, targets, masks, ids in loader:
         outputs = model(images.to(device))
+        if record_loss is not None:
+            record_loss(outputs, labels.to(device), targets, masks.to(device))
         sizes = [(dataset.images[i]["width"], dataset.images[i]["height"]) for i in ids]
         results = postprocess(outputs, sizes, score_threshold=0.05)
         labels_all.extend(labels.numpy())
@@ -118,7 +120,8 @@ def evaluate(model, loader, device, num_classes, image_size):
         dices.append(2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else None)
     return {"classification": {"mAP": mean_present(cls_ap), "accuracy": float((binary == truth).mean()),
                                 "macro_F1": mean_present(cls_f1), "AP_per_class": cls_ap, "F1_per_class": cls_f1},
-            "detection": {"mAP_50": mean_present(det_ap), "AP50_per_class": det_ap},
+            "detection": {"mAP_50": mean_present(det_ap), "AP50_per_class": det_ap,
+                          "gt_count": [sum(map(len, boxes.values())) for boxes in gt_boxes]},
             "segmentation": {"foreground_mIoU": mean_present(ious), "foreground_Dice": mean_present(dices),
                              "IoU_per_class": ious, "Dice_per_class": dices, "confusion_matrix": confusion.tolist()},
             "thresholds": {"classification": 0.5, "detection_score": 0.05, "detection_IoU": 0.5, "NMS_IoU": 0.5}}

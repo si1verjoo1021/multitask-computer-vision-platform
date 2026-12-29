@@ -25,6 +25,8 @@ class DetectionHead(nn.Module):
         self.boxes = nn.Sequential(conv_block(128, 64), nn.Conv2d(64, 4, 1))
         # Most grid cells are background. Start near 1% confidence.
         nn.init.constant_(self.scores[-1].bias, -4.595)
+        # Start near 8% of image size, between the training set's median width and height.
+        nn.init.constant_(self.boxes[-1].bias[2:], -2.44)
 
     def forward(self, features):
         features = self.context(features)
