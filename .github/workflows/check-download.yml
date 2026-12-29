@@ -22,9 +22,12 @@ jobs:
           curl -fsSL --retry 3 https://raw.githubusercontent.com/si1verjoo1021/multitask-computer-vision-platform/838d1b4fdbd034c48165c418b45706a826797adb/results/resnet50/best.pt -o ../direct.pt
           cmp results/resnet50/best.pt ../direct.pt
           sha256sum ../direct.pt
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - name: Install project dependencies with CPU PyTorch
         run: |
-          python3 -m venv env
+          python -m venv env
           env/bin/python -m pip install -q torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
           env/bin/python -m pip install -q -r project/requirements.txt
       - name: Open all results and run one forward pass
