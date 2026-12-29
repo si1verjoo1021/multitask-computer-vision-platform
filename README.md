@@ -2,12 +2,10 @@
 
 本项目使用共享 ResNet-50 骨干网络，对课程航拍图像同时进行多标签分类、目标检测和语义分割。
 
-**组内评测与平台接入**：[给 C 的模型、权重与训练说明](results/resnet50/README.md) · [下载 best.pt](https://github.com/si1verjoo1021/multitask-computer-vision-platform/raw/ec8ac935d1d028e67abeaffe64072ef156319092/best.pt) · [逐轮验证指标](results/resnet50/metrics_curves.png) · [损失曲线](results/resnet50/loss_curves.png)
-
-使用仓库根目录的代码，将下载的权重保存到 `weights/best.pt`。使用 `results/resnet50/split.json` 复现验证集划分。
+[训练结果](results/resnet50) 包含第 8 轮推理权重、数据划分、超参数、损失与指标记录及曲线。在仓库根目录运行以下命令复现验证结果。
 
 ```bash
-python evaluate.py --data-root "D:/datasets/computer_vision_dataset" --checkpoint weights/best.pt --split results/resnet50/split.json --output outputs/recheck.json --batch-size 4
+python evaluate.py --data-root "D:/datasets/computer_vision_dataset" --checkpoint results/resnet50/best.pt --split results/resnet50/split.json --output outputs/recheck.json --batch-size 4
 ```
 
 ## 模型结构
@@ -35,7 +33,7 @@ python evaluate.py --data-root "D:/datasets/computer_vision_dataset" --checkpoin
 pip install -r requirements.txt
 ```
 
-将课程提供的 `computer_vision_dataset.zip` 解压。运行时传入包含 `train/` 和 `test/` 的 `computer_vision_dataset` 目录。权重单独存放在 `weights/resnet50-v1` 分支。课程提交的源码包中请排除权重、原始数据、虚拟环境和缓存。
+将课程提供的 `computer_vision_dataset.zip` 解压。运行时传入包含 `train/` 和 `test/` 的 `computer_vision_dataset` 目录。课程提交的源码包中请排除 `results/resnet50/best.pt`、其他权重、原始数据、虚拟环境和缓存。
 
 ## 训练
 
