@@ -8,6 +8,18 @@
 python evaluate.py --data-root "D:/datasets/computer_vision_dataset" --checkpoint results/resnet50/best.pt --split results/resnet50/split.json --output outputs/recheck.json --batch-size 4
 ```
 
+## 按类别调整分类阈值
+
+将组员提供的 `tune_thresholds.py` 放在项目根目录。脚本按类别 ID 1 至 10 的顺序，在 468 张训练图像上分别搜索 0.05 到 0.95 的阈值，步长为 0.05。选择该类 F1 最高的阈值（并列时取最小值），在 117 张验证图像上统计结果。
+
+```bash
+python tune_thresholds.py --data-root "D:/datasets/computer_vision_dataset" --checkpoint results/resnet50/best.pt --split results/resnet50/split.json --tune-on train --output outputs/thresholds.json
+```
+
+使用 [thresholds.json](results/resnet50/thresholds.json) 时，核对 `checkpoint_epoch` 和模型轮次。平台展示标签时将每类概率与 `thresholds` 中对应位置的值比较。计算分类 mAP 和导出测试 JSON 时使用全部 10 个连续分数。逐类阈值只影响标签判定及 F1 等依赖阈值的指标。
+
+第 8 轮的验证集宏 F1 从固定阈值 0.5 下的 0.6646 提升到逐类阈值下的 0.8099。储罐和港口的最高分分别为 0.365 和 0.392。使用训练集选出的 0.25 和 0.20 后，两类的 F1 分别从 0 提高到 0.571 和 0.800。每类验证正例仅 4 张。
+
 ## 模型结构
 
 使用 torchvision 的 ResNet-50，加载 ImageNet-1K V2 预训练权重。网络提取四个阶段的特征，将通道数统一为 128 后调整尺寸并相加。三个任务共用融合后的特征。
