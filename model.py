@@ -8,6 +8,29 @@ import torch.nn.functional as F
 from torchvision.models import ResNet50_Weights, resnet50
 
 
+def conv_block(in_channels, out_channels):
+    return nn.Sequential(
+        nn.Conv2d(in_channels, out_channels, 3, padding=1, bias=False),
+        nn.BatchNorm2d(out_channels),
+        nn.ReLU(inplace=True),
+    )
+
+
+class DetectionHead(nn.Module):
+    """Learn category scores and box coordinates with separate filters."""
+    def __init__(self, num_classes):
+        super().__init__()
+        self.context = conv_block(128, 128)
+        self.scores = nn.Sequential(conv_block(128, 64), nn.Conv2d(64, num_classes, 1))
+        self.boxes = nn.Sequential(conv_block(128, 64), nn.Conv2d(64, 4, 1))
+        # Most grid cells are background. Start near 1% confidence.
+        nn.init.constant_(self.scores[-1].bias, -4.595)
+
+    def forward(self, features):
+        features = self.context(features)
+        return self.scores(features), self.boxes(features).sigmoid()
+
+
 class SharedResNetMultiTask(nn.Module):
     def __init__(self, num_classes: int = 10, pretrained: bool = True):
         super().__init__()
@@ -21,9 +44,7 @@ class SharedResNetMultiTask(nn.Module):
         self.laterals = nn.ModuleList([nn.Conv2d(c, 128, 1) for c in channels])
         self.fuse = nn.Sequential(nn.Conv2d(128, 128, 3, padding=1), nn.BatchNorm2d(128), nn.ReLU(inplace=True))
         self.classifier = nn.Sequential(nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Linear(128, num_classes))
-        self.detector = nn.Sequential(nn.Conv2d(128, 128, 3, padding=1), nn.ReLU(inplace=True), nn.Conv2d(128, num_classes + 4, 1))
-        # Start dense detection scores low because most grid cells are background.
-        nn.init.constant_(self.detector[-1].bias[:num_classes], -4.595)
+        self.detector = DetectionHead(num_classes)
         self.segmenter = nn.Sequential(nn.Conv2d(128, 128, 3, padding=1), nn.ReLU(inplace=True), nn.Conv2d(128, num_classes + 1, 1))
         self.num_classes = num_classes
 
@@ -39,9 +60,8 @@ class SharedResNetMultiTask(nn.Module):
         for feat, lateral in zip(features[1:], self.laterals[1:]):
             fused = fused + F.interpolate(lateral(feat), size=c2.shape[-2:], mode="bilinear", align_corners=False)
         shared = self.fuse(fused)
-        det = self.detector(shared)
         # Boxes encode cell-relative center offsets and image-relative width and height.
-        det_cls, det_box = det[:, :self.num_classes], torch.sigmoid(det[:, self.num_classes:])
+        det_cls, det_box = self.detector(shared)
         seg = F.interpolate(self.segmenter(shared), size=size, mode="bilinear", align_corners=False)
         return {"classification": self.classifier(shared), "det_logits": det_cls, "det_boxes": det_box,
                 "segmentation": seg}
@@ -61,6 +81,13 @@ def reset_balancer(momentum: float = 0.9):
 def _balance(losses: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     """Return losses scaled by their own running average, so each sits around 1.0."""
     state = balancer
+    # train.py disables gradients during validation. Keep the training averages fixed.
+    if not torch.is_grad_enabled():
+        averages = state["ema"]
+        if averages is None:
+            return losses
+        return {name: value / max(averages[name], 1e-6) for name, value in losses.items()}
+
     values = {name: float(value.detach()) for name, value in losses.items()}
     if state["ema"] is None:
         state["ema"] = dict(values)
