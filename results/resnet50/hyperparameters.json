@@ -1,15 +1,19 @@
 {
   "data_root": "../work/computer_vision_dataset",
-  "epochs": 8,
+  "epochs": 12,
   "batch_size": 4,
   "image_size": 256,
   "lr": 0.0001,
   "head_lr": 0.001,
-  "run_dir": "runs\\resnet50_e8",
+  "decay_epochs": [
+    9,
+    11
+  ],
+  "run_dir": "runs\\resnet50_e12",
   "val_ratio": 0.2,
   "seed": 42,
   "pretrained": "true",
-  "resume": "runs/final_resnet50/checkpoints/last.pt",
+  "resume": "runs/resnet50_e8/checkpoints/last.pt",
   "alpha": 1.0,
   "beta": 1.0,
   "gamma": 1.0,
@@ -19,14 +23,19 @@
   "device": "cpu",
   "torch": "2.5.1+cpu",
   "ema_momentum": 0.9,
-  "scheduler": "constant",
+  "scheduler": "step",
+  "decay_factor": 0.5,
   "dice_weight": 0.5,
-  "best_epoch": 8,
+  "best_epoch": 11,
   "num_classes": 10,
   "train_count": 468,
   "val_count": 117,
   "backbone": "ResNet-50",
   "weights": "ResNet50_Weights.IMAGENET1K_V2",
   "selection": "Mean of classification mAP, detection mAP@0.5 and foreground mIoU",
-  "resumed_after_epoch": 6
+  "resumed_after_epochs": [
+    6,
+    8
+  ],
+  "sha256": "3e699bd5fad63b23c353730903f454aa29fa07cd5c9dfb4bad0d4ad3a93448e5"
 }

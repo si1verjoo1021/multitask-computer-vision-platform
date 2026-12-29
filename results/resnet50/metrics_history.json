@@ -54,5 +54,41 @@
     "detection_mAP50": 0.6301965349596922,
     "foreground_mIoU": 0.6371990764789051,
     "score": 0.7094442035515969
+  },
+  {
+    "epoch": 9,
+    "classification_mAP": 0.8645146331641238,
+    "detection_mAP50": 0.6711992807592579,
+    "foreground_mIoU": 0.624133999620975,
+    "score": 0.7199493045147856,
+    "lr": 5e-05,
+    "head_lr": 0.0005
+  },
+  {
+    "epoch": 10,
+    "classification_mAP": 0.8806834416087209,
+    "detection_mAP50": 0.6833956285340184,
+    "foreground_mIoU": 0.6614119088084139,
+    "score": 0.741830326317051,
+    "lr": 5e-05,
+    "head_lr": 0.0005
+  },
+  {
+    "epoch": 11,
+    "classification_mAP": 0.887283687791139,
+    "detection_mAP50": 0.6862843851377591,
+    "foreground_mIoU": 0.6656645105682129,
+    "score": 0.7464108611657037,
+    "lr": 2.5e-05,
+    "head_lr": 0.00025
+  },
+  {
+    "epoch": 12,
+    "classification_mAP": 0.8932390692838051,
+    "detection_mAP50": 0.6739881881998327,
+    "foreground_mIoU": 0.6473593769648933,
+    "score": 0.7381955448161771,
+    "lr": 2.5e-05,
+    "head_lr": 0.00025
   }
 ]

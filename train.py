@@ -119,6 +119,8 @@ def main():
     parser.add_argument("--image-size", type=int, default=512)
     parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--head-lr", type=float, help="Learning rate for the three prediction heads")
+    parser.add_argument("--decay-epochs", type=int, nargs="+", default=[],
+                        help="Halve both learning rates at the start of these epochs")
     parser.add_argument("--run-dir", type=Path, default=Path("."))
     parser.add_argument("--val-ratio", type=float, default=0.2)
     parser.add_argument("--seed", type=int, default=42)
@@ -131,6 +133,8 @@ def main():
     args = parser.parse_args()
     if not 0 < args.val_ratio < 1 or args.epochs < 1 or args.batch_size < 1:
         parser.error("Use a validation ratio between 0 and 1 and positive epochs and batch size.")
+    if args.decay_epochs != sorted(set(args.decay_epochs)) or any(e < 1 for e in args.decay_epochs):
+        parser.error("Decay epochs must be positive and in strictly increasing order.")
 
     random.seed(args.seed)
     np.random.seed(args.seed)
@@ -183,6 +187,11 @@ def main():
     start_epoch = 1
     if args.resume:
         checkpoint = torch.load(args.resume, map_location=device, weights_only=False)
+        if "optimizer" not in checkpoint:
+            raise ValueError("Use the full last.pt from training to resume, not inference weights.")
+        past = [e for e in args.decay_epochs if e <= checkpoint["epoch"]]
+        if past != [e for e in checkpoint["args"].get("decay_epochs", []) if e <= checkpoint["epoch"]]:
+            raise ValueError("The learning rate schedule must match previously trained epochs.")
         for setting in ("image_size", "seed", "val_ratio", "head_lr", "lr", "alpha", "beta", "gamma"):
             if checkpoint["args"].get(setting) != getattr(args, setting):
                 raise ValueError(f"Resume setting differs: {setting}")
@@ -201,12 +210,17 @@ def main():
     (output_dir / "split.json").write_text(json.dumps(split, indent=2), encoding="utf-8")
     settings = {**vars(args), "run_dir": str(args.run_dir)}
     settings.update(optimizer="AdamW", weight_decay=1e-4, device=str(device), torch=str(torch.__version__),
-                    ema_momentum=balancer["momentum"], scheduler="constant", dice_weight=0.5)
+                    ema_momentum=balancer["momentum"], scheduler="step" if args.decay_epochs else "constant",
+                    decay_factor=0.5, dice_weight=0.5)
     (output_dir / "hyperparameters.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
 
     for epoch in range(start_epoch, args.epochs + 1):
         start = time.monotonic()
-        print(f"Epoch {epoch}/{args.epochs}", flush=True)
+        if epoch in args.decay_epochs:
+            for group in optimizer.param_groups:
+                group["lr"] *= settings["decay_factor"]
+        rates = [group["lr"] for group in optimizer.param_groups]
+        print(f"Epoch {epoch}/{args.epochs} lr={rates}", flush=True)
         train_losses = run_epoch(model, train_loader, device, weights, optimizer)
         metrics = {}
         val_losses = run_epoch(model, val_loader, device, weights, metrics=metrics)
@@ -218,7 +232,7 @@ def main():
         if any(value is None or not np.isfinite(value) for value in values.values()):
             raise ValueError("Validation needs a finite metric for all three tasks.")
         score = sum(values.values()) / 3
-        rows.append({"epoch": epoch, **values, "score": score})
+        rows.append({"epoch": epoch, **values, "score": score, "lr": rates[0], "head_lr": rates[-1]})
         metrics.update(checkpoint_epoch=epoch, validation_images=len(val_data))
         print(f"Epoch {epoch} ({time.monotonic()-start:.1f}s) {rows[-1]}", flush=True)
 

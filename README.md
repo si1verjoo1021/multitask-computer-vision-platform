@@ -2,7 +2,7 @@
 
 本项目使用共享 ResNet-50 骨干网络，对课程航拍图像同时进行多标签分类、目标检测和语义分割。
 
-[训练结果](results/resnet50) 包含第 8 轮推理权重、数据划分、超参数、损失与指标记录及曲线。在仓库根目录运行以下命令复现验证结果。
+[训练结果](results/resnet50) 包含第 11 轮推理权重、分类阈值对照、数据划分、超参数和完整 12 轮的训练记录。平台使用第 11 轮模型，分类标签采用固定阈值 0.5。在仓库根目录运行以下命令复现验证结果。
 
 ```bash
 python evaluate.py --data-root "D:/datasets/computer_vision_dataset" --checkpoint results/resnet50/best.pt --split results/resnet50/split.json --output outputs/recheck.json --batch-size 4
@@ -16,9 +16,16 @@ python evaluate.py --data-root "D:/datasets/computer_vision_dataset" --checkpoin
 python tune_thresholds.py --data-root "D:/datasets/computer_vision_dataset" --checkpoint results/resnet50/best.pt --split results/resnet50/split.json --tune-on train --output outputs/thresholds.json
 ```
 
-使用 [thresholds.json](results/resnet50/thresholds.json) 时，核对 `checkpoint_epoch` 和模型轮次。平台展示标签时将每类概率与 `thresholds` 中对应位置的值比较。计算分类 mAP 和导出测试 JSON 时使用全部 10 个连续分数。逐类阈值只影响标签判定及 F1 等依赖阈值的指标。
+[thresholds.json](results/resnet50/thresholds.json) 保存第 11 轮模型的阈值对照实验。复现实验时核对 `checkpoint_epoch` 和模型轮次。计算分类 mAP 和导出测试 JSON 时使用全部 10 个连续分数。逐类阈值只影响标签判定及 F1 等依赖阈值的指标。
 
-第 8 轮的验证集宏 F1 从固定阈值 0.5 下的 0.6646 提升到逐类阈值下的 0.8099。储罐和港口的最高分分别为 0.365 和 0.392。使用训练集选出的 0.25 和 0.20 后，两类的 F1 分别从 0 提高到 0.571 和 0.800。每类验证正例仅 4 张。
+| 验证集宏 F1 | 固定阈值 0.5 | 训练集选取的逐类阈值 |
+| --- | ---: | ---: |
+| 第 8 轮 | 0.6646 | 0.8099 |
+| 第 11 轮 | 0.8260 | 0.8242 |
+
+第 11 轮逐类阈值使港口 F1 从 0.667 升至 0.857，船舶 F1 从 0.957 降至 0.857，宏平均略有下降。因此平台沿用固定阈值 0.5。`validation_metrics.json` 中的准确率和 F1 均按该阈值统计。
+
+[第 8 轮的模型与阈值记录](https://github.com/si1verjoo1021/multitask-computer-vision-platform/tree/55f3d4ef74962f0a2af9946ca2a1a132e4f26ba6/results/resnet50) 保留供同轮次实验比较。该模型的验证集宏 F1 从固定阈值 0.5 下的 0.6646 提升到逐类阈值下的 0.8099。储罐和港口的最高分分别为 0.365 和 0.392。使用训练集选出的 0.25 和 0.20 后，两类的 F1 分别从 0 提高到 0.571 和 0.800。每类验证正例仅 4 张。
 
 ## 模型结构
 
@@ -52,12 +59,20 @@ pip install -r requirements.txt
 在项目目录中执行以下命令，将路径替换为实际解压目录。
 
 ```bash
-python train.py --data-root "D:/datasets/computer_vision_dataset" --epochs 8 --batch-size 4 --image-size 256 --lr 0.0001 --head-lr 0.001 --seed 42 --run-dir runs/final_resnet50
+python train.py --data-root "D:/datasets/computer_vision_dataset" --epochs 12 --batch-size 4 --image-size 256 --lr 0.0001 --head-lr 0.001 --decay-epochs 9 11 --seed 42 --run-dir runs/final_resnet50
 ```
 
-首次运行时，torchvision 可能下载 ImageNet 预训练权重。离线运行可使用 `--pretrained false` 从随机权重开始训练。恢复训练时使用相同的参数，添加 `--resume runs/final_resnet50/checkpoints/last.pt` 并将 `--epochs` 设为目标总轮数。新版检查点同时保存损失的移动平均值和历史指标。
+首次运行时，torchvision 可能下载 ImageNet 预训练权重。离线运行可使用 `--pretrained false` 从随机权重开始训练。恢复训练时使用相同的参数，添加 `--resume runs/final_resnet50/checkpoints/last.pt` 并将 `--epochs` 设为目标总轮数。训练目录中的 `last.pt` 保存模型、优化器、EMA、历史指标与随机状态。仓库中约 98 MB 的 `results/resnet50/best.pt` 供推理和评测使用，仅包含 `model`、`args`、`epoch`。
 
-此配置使用 AdamW，权重衰减为 0.0001。共享网络学习率为 0.0001，三个任务头学习率为 0.001，均保持恒定。省略 `--head-lr` 时共用同一学习率。检测头将宽高的初始偏置设为 −2.44，经过 sigmoid 后约为 0.08。依据是训练子集 2,857 个标注框的相对宽度和高度中位数约为 0.061 和 0.093。
+此配置使用 AdamW，权重衰减为 0.0001。省略 `--head-lr` 时共用同一学习率。指定 `--decay-epochs 9 11` 后，第 9、11 轮开始时两组学习率分别减半。
+
+| 轮次 | 共享网络学习率 | 三个任务头学习率 |
+| --- | ---: | ---: |
+| 1–8 | 0.0001 | 0.001 |
+| 9–10 | 0.00005 | 0.0005 |
+| 11–12 | 0.000025 | 0.00025 |
+
+检测头将宽高的初始偏置设为 −2.44，经过 sigmoid 后约为 0.08。依据是训练子集 2,857 个标注框的相对宽度和高度中位数约为 0.061 和 0.093。
 
 可通过 `--lr`、`--image-size`、`--val-ratio`、`--seed` 和 `--alpha`、`--beta`、`--gamma` 调整学习率、图像尺寸、验证比例、随机种子和任务损失权重。例如
 
@@ -99,7 +114,7 @@ python evaluate.py --data-root "D:/datasets/computer_vision_dataset" --checkpoin
 
 ## 联合训练结果（验证集 117 张）
 
-本次训练在第 6 轮保存状态后续训至第 8 轮，沿用相同的图像 ID、优化器状态、学习率和 EMA。上面的训练命令给出完整 8 轮的配置。下表为项目内的验证结果。
+本次训练在第 6、8 轮后恢复训练，沿用相同的图像 ID、优化器状态和 EMA。损失权重 α = β = γ = 1。续训同时调整了学习率，无法将指标变化单独归因于延长训练或某一项改动。损失平衡开关的对照应使用相同的 8 轮配置。
 
 | 轮次 | 分类 mAP | 检测 mAP@0.5 | 前景 mIoU |
 | ---: | ---: | ---: | ---: |
@@ -111,8 +126,12 @@ python evaluate.py --data-root "D:/datasets/computer_vision_dataset" --checkpoin
 | 6 | 0.8359 | 0.5558 | 0.5389 |
 | 7 | 0.8170 | 0.6045 | 0.6214 |
 | 8 | 0.8609 | 0.6302 | 0.6372 |
+| 9 | 0.8645 | 0.6712 | 0.6241 |
+| 10 | 0.8807 | 0.6834 | 0.6614 |
+| **11** | **0.8873** | **0.6863** | **0.6657** |
+| 12 | 0.8932 | 0.6740 | 0.6474 |
 
-第 8 轮三项指标均为本次训练最高值，选作统一模型。前景 mIoU 在第 6 轮下降，第 7、8 轮恢复。第 8 轮前景 Dice 为 0.7701，分类宏平均 F1 为 0.6646。分类阈值为 0.5 时，储罐和港口的 F1 均为 0，两个类别的验证图像各有 4 张。与初始版本相比，模型结构和训练设置同时发生变化，各项改动的独立影响尚未测量。
+第 11 轮三项主要指标的算术平均值为 0.7464。第 12 轮分类 mAP 提高，但检测和分割指标下降，平均值降至 0.7382。因此，三个任务统一使用第 11 轮模型。该轮前景 Dice 为 0.7909，固定分类阈值 0.5 时逐标签准确率为 0.9564，宏 F1 为 0.8260。逐类阈值单独报告。
 
 ## 初始模型的验证结果（版本 b4f2f85，三步改进前）
 
