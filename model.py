@@ -31,12 +31,27 @@ class DetectionHead(nn.Module):
         return self.scores(features), self.boxes(features).sigmoid()
 
 
+class SegmentationHead(nn.Module):
+    """Combine shared features with edges from the stride-2 ResNet stem."""
+    def __init__(self, num_classes):
+        super().__init__()
+        self.context = conv_block(128, 32)
+        self.detail = nn.Conv2d(64, 16, 1)
+        self.decode = nn.Sequential(conv_block(48, 32), nn.Conv2d(32, num_classes + 1, 1))
+
+    def forward(self, shared, detail, size):
+        context = F.interpolate(self.context(shared), size=detail.shape[-2:], mode="bilinear", align_corners=False)
+        logits = self.decode(torch.cat([context, self.detail(detail)], dim=1))
+        return F.interpolate(logits, size=size, mode="bilinear", align_corners=False)
+
+
 class SharedResNetMultiTask(nn.Module):
     def __init__(self, num_classes: int = 10, pretrained: bool = True):
         super().__init__()
         weights = ResNet50_Weights.IMAGENET1K_V2 if pretrained else None
         net = resnet50(weights=weights)
-        self.stem = nn.Sequential(net.conv1, net.bn1, net.relu, net.maxpool)
+        self.stem = nn.Sequential(net.conv1, net.bn1, net.relu)
+        self.pool = net.maxpool
         self.layer1, self.layer2 = net.layer1, net.layer2
         self.layer3, self.layer4 = net.layer3, net.layer4
         channels = (256, 512, 1024, 2048)
@@ -45,13 +60,13 @@ class SharedResNetMultiTask(nn.Module):
         self.fuse = nn.Sequential(nn.Conv2d(128, 128, 3, padding=1), nn.BatchNorm2d(128), nn.ReLU(inplace=True))
         self.classifier = nn.Sequential(nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Linear(128, num_classes))
         self.detector = DetectionHead(num_classes)
-        self.segmenter = nn.Sequential(nn.Conv2d(128, 128, 3, padding=1), nn.ReLU(inplace=True), nn.Conv2d(128, num_classes + 1, 1))
+        self.segmenter = SegmentationHead(num_classes)
         self.num_classes = num_classes
 
     def forward(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
         size = x.shape[-2:]
-        x = self.stem(x)
-        c2 = self.layer1(x)
+        detail = self.stem(x)
+        c2 = self.layer1(self.pool(detail))
         c3 = self.layer2(c2)
         c4 = self.layer3(c3)
         c5 = self.layer4(c4)
@@ -62,9 +77,24 @@ class SharedResNetMultiTask(nn.Module):
         shared = self.fuse(fused)
         # Boxes encode cell-relative center offsets and image-relative width and height.
         det_cls, det_box = self.detector(shared)
-        seg = F.interpolate(self.segmenter(shared), size=size, mode="bilinear", align_corners=False)
+        seg = self.segmenter(shared, detail, size)
         return {"classification": self.classifier(shared), "det_logits": det_cls, "det_boxes": det_box,
                 "segmentation": seg}
+
+
+def segmentation_loss(logits, targets):
+    """Cross entropy plus mean soft Dice loss over present foreground classes."""
+    targets = targets.long()
+    ce = F.cross_entropy(logits, targets)
+    probabilities = logits.softmax(dim=1)[:, 1:]
+    truth = F.one_hot(targets, logits.shape[1]).permute(0, 3, 1, 2)[:, 1:].float()
+    dims = (0, 2, 3)
+    area = truth.sum(dims)
+    intersection = (probabilities * truth).sum(dims)
+    dice = (2 * intersection + 1e-6) / (probabilities.sum(dims) + area + 1e-6)
+    present = area > 0
+    dice_loss = ((1 - dice) * present).sum() / present.sum().clamp_min(1)
+    return ce + 0.5 * dice_loss
 
 
 # ---- scale balancing state (module level: train.py is used unchanged) ----
@@ -123,7 +153,7 @@ def multitask_loss(outputs, class_targets, det_targets, seg_targets,
         box_loss = F.smooth_l1_loss(outputs["det_boxes"].permute(0, 2, 3, 1)[positive],
                                     det_targets["boxes"][positive], beta=1 / 9)
         det_loss = det_loss + box_loss
-    seg_loss = F.cross_entropy(outputs["segmentation"], seg_targets.long())
+    seg_loss = segmentation_loss(outputs["segmentation"], seg_targets)
 
     raw = {"classification": cls_loss, "detection": det_loss, "segmentation": seg_loss}
     weighted = _balance(raw) if balance else raw
